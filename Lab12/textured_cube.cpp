@@ -1,5 +1,5 @@
-﻿#define _CRT_SECURE_NO_WARNINGS  // Отключаем предупреждения безопасности
-#define GLEW_STATIC
+﻿#define _CRT_SECURE_NO_WARNINGS
+
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 #include <iostream>
@@ -7,49 +7,40 @@
 #include <vector>
 #include <fstream>
 
-// Добавляем заголовочный файл для загрузки изображений
+// Для загрузки изображений
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
 // Shaders
-const char* vertexShaderSource = R"(
-#version 330 core
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec2 aTexCoord;
+const char* vertexShaderSource = "#version 330 core\n"
+"layout(location = 0) in vec3 aPos;\n"
+"layout(location = 1) in vec2 aTexCoord;\n"
+"out vec2 TexCoord;\n"
+"uniform mat4 model;\n"
+"uniform mat4 view;\n"
+"uniform mat4 projection;\n"
+"void main()\n"
+"{\n"
+"    gl_Position = projection * view * model * vec4(aPos, 1.0);\n"
+"    TexCoord = vec2(aTexCoord.x, 1.0 - aTexCoord.y);\n"
+"}\n";
 
-out vec2 TexCoord;
+const char* fragmentShaderSource = "#version 330 core\n"
+"in vec2 TexCoord;\n"
+"out vec4 FragColor;\n"
+"uniform sampler2D texture1;\n"
+"uniform sampler2D texture2;\n"
+"uniform float mixRatio;\n"
+"void main()\n"
+"{\n"
+"    vec4 texColor1 = texture(texture1, TexCoord);\n"
+"    vec4 texColor2 = texture(texture2, TexCoord);\n"
+"    FragColor = mix(texColor1, texColor2, mixRatio);\n"
+"}\n";
 
-uniform mat4 model;
-uniform mat4 view;
-uniform mat4 projection;
-
-void main()
-{
-    gl_Position = projection * view * model * vec4(aPos, 1.0);
-    TexCoord = aTexCoord;
-}
-)";
-
-const char* fragmentShaderSource = R"(
-#version 330 core
-in vec2 TexCoord;
-out vec4 FragColor;
-
-uniform sampler2D texture1;
-uniform vec3 colorInfluence;
-uniform float colorIntensity;
-
-void main()
-{
-    vec4 texColor = texture(texture1, TexCoord);
-    vec3 finalColor = texColor.rgb * (1.0 - colorIntensity) + 
-                     colorInfluence * colorIntensity;
-    FragColor = vec4(finalColor, 1.0);
-}
-)";
-
-// Cube vertices
+// Cube vertices with texture coordinates
 float vertices[] = {
+    // positions          // texture coords
     -0.5f, -0.5f, -0.5f,  0.0f, 0.0f,
      0.5f, -0.5f, -0.5f,  1.0f, 0.0f,
      0.5f,  0.5f, -0.5f,  1.0f, 1.0f,
@@ -82,171 +73,107 @@ float vertices[] = {
 };
 
 unsigned int indices[] = {
-    0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4,
-    8, 9, 10, 10, 11, 8, 12, 13, 14, 14, 15, 12,
-    16, 17, 18, 18, 19, 16, 20, 21, 22, 22, 23, 20
+    0, 1, 2,  2, 3, 0,
+    4, 5, 6,  6, 7, 4,
+    8, 9, 10, 10, 11, 8,
+    12, 13, 14, 14, 15, 12,
+    16, 17, 18, 18, 19, 16,
+    20, 21, 22, 22, 23, 20
 };
 
+// Global variables
 GLuint shaderProgram;
 GLuint VAO, VBO, EBO;
-GLuint texture;
+GLuint texture1, texture2;
 
-// Variables
 float rotation = 0.0f;
-float colorIntensity = 0.0f;
-float colorInfluence[3] = { 1.0f, 0.5f, 0.2f };
+float mixRatio = 0.5f;
+bool autoRotate = true;
+GLint mixRatioLocation = -1;
 
-// Key states
-bool keyStates[GLFW_KEY_LAST + 1] = { false };
-
-// Matrix functions
-void createIdentityMatrix(float* matrix) {
-    for (int i = 0; i < 16; ++i) matrix[i] = 0.0f;
-    matrix[0] = matrix[5] = matrix[10] = matrix[15] = 1.0f;
-}
-
-void createRotationMatrixY(float* matrix, float angle) {
-    createIdentityMatrix(matrix);
-    float c = cos(angle);
-    float s = sin(angle);
-    matrix[0] = c;  matrix[2] = s;
-    matrix[8] = -s; matrix[10] = c;
-}
-
-void createPerspectiveMatrix(float* matrix, float fov, float aspect, float near, float far) {
-    for (int i = 0; i < 16; ++i) matrix[i] = 0.0f;
-    float f = 1.0f / tan(fov * 3.14159f / 360.0f);
-    float rangeInv = 1.0f / (near - far);
-    matrix[0] = f / aspect;
-    matrix[5] = f;
-    matrix[10] = (far + near) * rangeInv;
-    matrix[11] = -1.0f;
-    matrix[14] = (2.0f * far * near) * rangeInv;
-}
-
-void createViewMatrix(float* matrix) {
-    createIdentityMatrix(matrix);
-    matrix[14] = -3.0f;
-}
-
-GLuint compileShader(GLenum type, const char* source) {
-    GLuint shader = glCreateShader(type);
-    glShaderSource(shader, 1, &source, nullptr);
-    glCompileShader(shader);
-
-    GLint success;
-    glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
-    if (!success) {
-        char infoLog[512];
-        glGetShaderInfoLog(shader, 512, nullptr, infoLog);
-        std::cerr << "Shader compilation error:\n" << infoLog << std::endl;
-    }
-    return shader;
-}
-
-// Функция проверки существования файла (безопасная версия)
-bool fileExists(const char* filename) {
-    std::ifstream file(filename);
-    return file.good();
-}
-
-GLuint loadTextureFromFile(const char* filename) {
-    GLuint textureID;
-    glGenTextures(1, &textureID);
-
-    int width, height, nrChannels;
-    stbi_set_flip_vertically_on_load(true); // OpenGL expects 0.0 at bottom
-
-    unsigned char* data = stbi_load(filename, &width, &height, &nrChannels, 0);
-
-    if (data) {
-        GLenum format;
-        if (nrChannels == 1)
-            format = GL_RED;
-        else if (nrChannels == 3)
-            format = GL_RGB;
-        else if (nrChannels == 4)
-            format = GL_RGBA;
-
-        glBindTexture(GL_TEXTURE_2D, textureID);
-        glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, format, GL_UNSIGNED_BYTE, data);
-        glGenerateMipmap(GL_TEXTURE_2D);
-
-        // Set texture parameters
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-
-        std::cout << "Texture loaded successfully: " << filename << std::endl;
-        std::cout << "Size: " << width << "x" << height << ", Channels: " << nrChannels << std::endl;
-
-        stbi_image_free(data);
-    }
-    else {
-        std::cerr << "Failed to load texture: " << filename << std::endl;
-        std::cerr << "STB Image error: " << stbi_failure_reason() << std::endl;
-
-        // Create a fallback colored pattern texture (not checkerboard)
-        std::cout << "Creating colored pattern texture as fallback..." << std::endl;
-
-        const int size = 256;
-        std::vector<unsigned char> pixels(size * size * 3);
-        for (int y = 0; y < size; ++y) {
-            for (int x = 0; x < size; ++x) {
-                // Create a colorful pattern
-                float fx = (float)x / size;
-                float fy = (float)y / size;
-
-                // Colorful gradient pattern
-                pixels[(y * size + x) * 3 + 0] = (unsigned char)((sin(fx * 10.0f) * 0.5f + 0.5f) * 255); // R
-                pixels[(y * size + x) * 3 + 1] = (unsigned char)((cos(fy * 8.0f) * 0.5f + 0.5f) * 255); // G
-                pixels[(y * size + x) * 3 + 2] = (unsigned char)(fx * 255); // B
-            }
-        }
-
-        glBindTexture(GL_TEXTURE_2D, textureID);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, size, size, 0, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
-        glGenerateMipmap(GL_TEXTURE_2D);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-
-        std::cout << "Created 256x256 colored pattern texture as fallback" << std::endl;
-    }
-
-    return textureID;
-}
-
-// Функция для создания текстуры с рисунком (без файла)
-GLuint createPatternTexture() {
+// Function to create a simple colored texture
+GLuint createColorTexture(float r, float g, float b, const char* label) {
     GLuint textureID;
     glGenTextures(1, &textureID);
 
     const int size = 256;
     std::vector<unsigned char> pixels(size * size * 3);
 
-    // Create an interesting pattern
+    // Create solid color with pattern
     for (int y = 0; y < size; ++y) {
         for (int x = 0; x < size; ++x) {
-            float fx = (float)x / size;
-            float fy = (float)y / size;
+            // Checkerboard pattern for visibility
+            bool isDark = ((x / 32) % 2) ^ ((y / 32) % 2);
+            float factor = isDark ? 0.8f : 1.0f;
 
-            // Create a brick-like pattern with colors
-            bool isBrick = ((x / 32) % 2) ^ ((y / 16) % 2);
+            pixels[(y * size + x) * 3 + 0] = (unsigned char)(r * 255 * factor);
+            pixels[(y * size + x) * 3 + 1] = (unsigned char)(g * 255 * factor);
+            pixels[(y * size + x) * 3 + 2] = (unsigned char)(b * 255 * factor);
+        }
+    }
 
-            if (isBrick) {
-                // Brick color (reddish)
-                pixels[(y * size + x) * 3 + 0] = 180 + (unsigned char)(sin(fx * 20) * 30);
-                pixels[(y * size + x) * 3 + 1] = 80 + (unsigned char)(cos(fy * 15) * 30);
-                pixels[(y * size + x) * 3 + 2] = 60 + (unsigned char)(sin((fx + fy) * 10) * 30);
+    // Add label in center
+    int centerX = size / 2;
+    int centerY = size / 2;
+    for (int dy = -20; dy <= 20; dy++) {
+        for (int dx = -40; dx <= 40; dx++) {
+            int x = centerX + dx;
+            int y = centerY + dy;
+            if (x >= 0 && x < size && y >= 0 && y < size) {
+                if (abs(dx) < 35 && abs(dy) < 15) {
+                    pixels[(y * size + x) * 3 + 0] = 255;
+                    pixels[(y * size + x) * 3 + 1] = 255;
+                    pixels[(y * size + x) * 3 + 2] = 255;
+                }
             }
-            else {
-                // Mortar color (grayish)
-                pixels[(y * size + x) * 3 + 0] = 200;
-                pixels[(y * size + x) * 3 + 1] = 200;
-                pixels[(y * size + x) * 3 + 2] = 200;
+        }
+    }
+
+    // Draw text
+    if (strcmp(label, "TEX1") == 0) {
+        // Draw "TEX1" - red text
+        for (int x = centerX - 30; x <= centerX + 30; x++) {
+            for (int y = centerY - 10; y <= centerY - 8; y++) {
+                pixels[(y * size + x) * 3] = 255;
+                pixels[(y * size + x) * 3 + 1] = 0;
+                pixels[(y * size + x) * 3 + 2] = 0;
+            }
+            for (int y = centerY + 8; y <= centerY + 10; y++) {
+                pixels[(y * size + x) * 3] = 255;
+                pixels[(y * size + x) * 3 + 1] = 0;
+                pixels[(y * size + x) * 3 + 2] = 0;
+            }
+        }
+        for (int y = centerY - 10; y <= centerY + 10; y++) {
+            for (int x = centerX - 30; x <= centerX - 28; x++) {
+                pixels[(y * size + x) * 3] = 255;
+                pixels[(y * size + x) * 3 + 1] = 0;
+                pixels[(y * size + x) * 3 + 2] = 0;
+            }
+            for (int x = centerX + 28; x <= centerX + 30; x++) {
+                pixels[(y * size + x) * 3] = 255;
+                pixels[(y * size + x) * 3 + 1] = 0;
+                pixels[(y * size + x) * 3 + 2] = 0;
+            }
+        }
+    }
+    else {
+        // Draw "TEX2" - green text
+        for (int x = centerX - 30; x <= centerX + 30; x++) {
+            for (int y = centerY - 10; y <= centerY - 8; y++) {
+                pixels[(y * size + x) * 3] = 0;
+                pixels[(y * size + x) * 3 + 1] = 255;
+                pixels[(y * size + x) * 3 + 2] = 0;
+            }
+            for (int y = centerY; y <= centerY + 2; y++) {
+                pixels[(y * size + x) * 3] = 0;
+                pixels[(y * size + x) * 3 + 1] = 255;
+                pixels[(y * size + x) * 3 + 2] = 0;
+            }
+            for (int y = centerY + 8; y <= centerY + 10; y++) {
+                pixels[(y * size + x) * 3] = 0;
+                pixels[(y * size + x) * 3 + 1] = 255;
+                pixels[(y * size + x) * 3 + 2] = 0;
             }
         }
     }
@@ -254,19 +181,61 @@ GLuint createPatternTexture() {
     glBindTexture(GL_TEXTURE_2D, textureID);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, size, size, 0, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
     glGenerateMipmap(GL_TEXTURE_2D);
+
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
-    std::cout << "Created 256x256 brick pattern texture" << std::endl;
+    std::cout << "Created texture: " << label << " (RGB: " << r << "," << g << "," << b << ")" << std::endl;
     return textureID;
 }
 
+// Load texture from file
+GLuint loadTexture(const char* path, const char* fallbackName, float r, float g, float b) {
+    GLuint textureID;
+    glGenTextures(1, &textureID);
+
+    int width, height, nrChannels;
+    stbi_set_flip_vertically_on_load(true);
+
+    unsigned char* data = stbi_load(path, &width, &height, &nrChannels, 0);
+    if (data) {
+        GLenum format;
+        if (nrChannels == 1) format = GL_RED;
+        else if (nrChannels == 3) format = GL_RGB;
+        else if (nrChannels == 4) format = GL_RGBA;
+
+        glBindTexture(GL_TEXTURE_2D, textureID);
+        glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, format, GL_UNSIGNED_BYTE, data);
+        glGenerateMipmap(GL_TEXTURE_2D);
+
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+        std::cout << "Loaded texture from: " << path << " (" << width << "x" << height << ")" << std::endl;
+        stbi_image_free(data);
+    }
+    else {
+        std::cout << "Failed to load texture: " << path << " - creating fallback" << std::endl;
+        textureID = createColorTexture(r, g, b, fallbackName);
+    }
+
+    return textureID;
+}
+
+// Initialize OpenGL
 void init() {
     // Compile shaders
-    GLuint vertexShader = compileShader(GL_VERTEX_SHADER, vertexShaderSource);
-    GLuint fragmentShader = compileShader(GL_FRAGMENT_SHADER, fragmentShaderSource);
+    GLuint vertexShader = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(vertexShader, 1, &vertexShaderSource, NULL);
+    glCompileShader(vertexShader);
+
+    GLuint fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(fragmentShader, 1, &fragmentShaderSource, NULL);
+    glCompileShader(fragmentShader);
 
     // Create shader program
     shaderProgram = glCreateProgram();
@@ -274,262 +243,213 @@ void init() {
     glAttachShader(shaderProgram, fragmentShader);
     glLinkProgram(shaderProgram);
 
-    GLint success;
-    glGetProgramiv(shaderProgram, GL_LINK_STATUS, &success);
-    if (!success) {
-        char infoLog[512];
-        glGetProgramInfoLog(shaderProgram, 512, nullptr, infoLog);
-        std::cerr << "Shader program linking error:\n" << infoLog << std::endl;
-    }
-
     glDeleteShader(vertexShader);
     glDeleteShader(fragmentShader);
 
-    // Create buffers
+    // Setup cube VAO, VBO, EBO
     glGenVertexArrays(1, &VAO);
     glGenBuffers(1, &VBO);
     glGenBuffers(1, &EBO);
 
     glBindVertexArray(VAO);
+
     glBindBuffer(GL_ARRAY_BUFFER, VBO);
     glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, EBO);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
 
+    // Position attribute
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)0);
     glEnableVertexAttribArray(0);
+
+    // Texture coordinate attribute
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(3 * sizeof(float)));
     glEnableVertexAttribArray(1);
+
     glBindVertexArray(0);
 
-    // Try to load texture from image file first
-    std::cout << "\nLooking for texture image files..." << std::endl;
+    // Load textures
+    std::cout << "\n=== LOADING TEXTURES ===" << std::endl;
 
-    // List of possible texture filenames
-    const char* textureFiles[] = {
-        "texture.png",
-        "texture.jpg",
-        "image.png",
-        "image.jpg",
-        "wood.jpg",
-        "brick.jpg",
-        "stone.jpg",
-        "metal.jpg"
-    };
+    // Try to load texture files, create colored ones if not found
+    texture1 = loadTexture("texture1.jpg", "TEX1", 1.0f, 0.0f, 0.0f);  // Red
+    texture2 = loadTexture("texture2.jpg", "TEX2", 0.0f, 1.0f, 0.0f);  // Green
 
-    bool textureLoaded = false;
-    int numFiles = sizeof(textureFiles) / sizeof(textureFiles[0]);
+    // Also try other common names
+    if (texture1 == 0) texture1 = loadTexture("texture1.png", "TEX1", 1.0f, 0.0f, 0.0f);
+    if (texture1 == 0) texture1 = loadTexture("tex1.jpg", "TEX1", 1.0f, 0.0f, 0.0f);
+    if (texture1 == 0) texture1 = loadTexture("tex1.png", "TEX1", 1.0f, 0.0f, 0.0f);
+    if (texture1 == 0) texture1 = loadTexture("image1.jpg", "TEX1", 1.0f, 0.0f, 0.0f);
 
-    for (int i = 0; i < numFiles; i++) {
-        const char* filename = textureFiles[i];
+    if (texture2 == 0) texture2 = loadTexture("texture2.png", "TEX2", 0.0f, 1.0f, 0.0f);
+    if (texture2 == 0) texture2 = loadTexture("tex2.jpg", "TEX2", 0.0f, 1.0f, 0.0f);
+    if (texture2 == 0) texture2 = loadTexture("tex2.png", "TEX2", 0.0f, 1.0f, 0.0f);
+    if (texture2 == 0) texture2 = loadTexture("image2.jpg", "TEX2", 0.0f, 1.0f, 0.0f);
 
-        if (fileExists(filename)) {
-            std::cout << "Found texture file: " << filename << std::endl;
-            texture = loadTextureFromFile(filename);
-            textureLoaded = true;
-            break;
-        }
-    }
-
-    // If no image file found, create a pattern texture
-    if (!textureLoaded) {
-        std::cout << "\nNo texture image files found." << std::endl;
-        std::cout << "Creating pattern texture..." << std::endl;
-        texture = createPatternTexture();
-    }
-
-    // Set texture unit
+    // Get uniform locations
     glUseProgram(shaderProgram);
     glUniform1i(glGetUniformLocation(shaderProgram, "texture1"), 0);
+    glUniform1i(glGetUniformLocation(shaderProgram, "texture2"), 1);
+
+    mixRatioLocation = glGetUniformLocation(shaderProgram, "mixRatio");
+    glUniform1f(mixRatioLocation, mixRatio);
 
     glEnable(GL_DEPTH_TEST);
 }
 
+// Render function
 void render(float deltaTime) {
     glClearColor(0.2f, 0.3f, 0.3f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     glUseProgram(shaderProgram);
 
-    // SLOW rotation - 30 degrees per second (independent of FPS)
-    rotation += 30.0f * deltaTime;
-    if (rotation > 360.0f) rotation -= 360.0f;
+    // МЕДЛЕННОЕ вращение - 10 градусов в секунду
+    if (autoRotate) {
+        rotation += 10.0f * deltaTime; // Медленно: 10 градусов/сек
+        if (rotation > 360.0f) rotation -= 360.0f;
+    }
 
-    // Matrices
-    float model[16], view[16], projection[16];
-    createRotationMatrixY(model, rotation * 3.14159f / 180.0f);
-    createViewMatrix(view);
-    createPerspectiveMatrix(projection, 45.0f, 800.0f / 600.0f, 0.1f, 100.0f);
+    // Create matrices
+    float angle = rotation * 3.14159f / 180.0f;
+    float model[16] = {
+        cos(angle), 0.0f, sin(angle), 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        -sin(angle), 0.0f, cos(angle), 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f
+    };
 
-    // Set uniforms
+    float view[16] = {
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, -3.0f, 1.0f
+    };
+
+    float projection[16];
+    float fov = 45.0f;
+    float aspect = 800.0f / 600.0f;
+    float near = 0.1f;
+    float far = 100.0f;
+    float tanHalfFOV = tan(fov / 2.0f * 3.14159f / 180.0f);
+
+    for (int i = 0; i < 16; i++) projection[i] = 0.0f;
+    projection[0] = 1.0f / (aspect * tanHalfFOV);
+    projection[5] = 1.0f / tanHalfFOV;
+    projection[10] = -(far + near) / (far - near);
+    projection[11] = -1.0f;
+    projection[14] = -(2.0f * far * near) / (far - near);
+
+    // Set matrices
     glUniformMatrix4fv(glGetUniformLocation(shaderProgram, "model"), 1, GL_FALSE, model);
     glUniformMatrix4fv(glGetUniformLocation(shaderProgram, "view"), 1, GL_FALSE, view);
     glUniformMatrix4fv(glGetUniformLocation(shaderProgram, "projection"), 1, GL_FALSE, projection);
-    glUniform3fv(glGetUniformLocation(shaderProgram, "colorInfluence"), 1, colorInfluence);
-    glUniform1f(glGetUniformLocation(shaderProgram, "colorIntensity"), colorIntensity);
 
-    // Draw
+    // Bind textures
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, texture);
+    glBindTexture(GL_TEXTURE_2D, texture1);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, texture2);
+
+    // Draw cube
     glBindVertexArray(VAO);
     glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_INT, 0);
+    glBindVertexArray(0);
 }
 
-void clearConsole() {
-#ifdef _WIN32
+// Update display
+void updateDisplay() {
+    // Clear console for Windows
     system("cls");
-#else
-    system("clear");
-#endif
+
+    std::cout << "=============================================" << std::endl;
+    std::cout << "    3D CUBE WITH MIXED TEXTURES             " << std::endl;
+    std::cout << "=============================================" << std::endl;
+    std::cout << "CONTROLS:" << std::endl;
+    std::cout << "  LEFT/RIGHT arrows - Adjust mix ratio" << std::endl;
+    std::cout << "  1 / 2 / 3         - Set to 0% / 50% / 100%" << std::endl;
+    std::cout << "  R                 - Reset to 50%" << std::endl;
+    std::cout << "  SPACE             - Toggle rotation" << std::endl;
+    std::cout << "  ESC               - Exit" << std::endl;
+    std::cout << std::endl;
+    std::cout << "CURRENT MIX RATIO: " << (mixRatio * 100) << "%" << std::endl;
+    std::cout << "Texture 1: " << ((1.0f - mixRatio) * 100) << "%" << std::endl;
+    std::cout << "Texture 2: " << (mixRatio * 100) << "%" << std::endl;
+    std::cout << "Rotation: " << (autoRotate ? "ON (10\260/sec)" : "OFF") << std::endl;
+    std::cout << std::endl;
+
+    // Visual bar
+    std::cout << "[";
+    int bars = 40;
+    int tex1Bars = (int)((1.0f - mixRatio) * bars);
+    for (int i = 0; i < tex1Bars; i++) std::cout << "#";
+    for (int i = tex1Bars; i < bars; i++) std::cout << "-";
+    std::cout << "]" << std::endl;
+
+    std::cout << "Texture1";
+    for (int i = 0; i < bars - 15; i++) std::cout << " ";
+    std::cout << "Texture2" << std::endl;
+    std::cout << "=============================================" << std::endl;
 }
 
-void updateColorDisplay() {
-    clearConsole();
-
-    std::cout << "==================================================" << std::endl;
-    std::cout << "       TEXTURED CUBE (FROM IMAGE FILE)            " << std::endl;
-    std::cout << "==================================================" << std::endl;
-    std::cout << "\nTexture loaded from image file or generated pattern" << std::endl;
-    std::cout << "ROTATION: 30 degrees per second (very slow)" << std::endl;
-    std::cout << "\n=== CONTROLS ===" << std::endl;
-    std::cout << "UP/DOWN arrows   - Increase/decrease color intensity" << std::endl;
-    std::cout << "1/2              - Increase/decrease RED component" << std::endl;
-    std::cout << "3/4              - Increase/decrease GREEN component" << std::endl;
-    std::cout << "5/6              - Increase/decrease BLUE component" << std::endl;
-    std::cout << "R/G/B            - Set color to Red/Green/Blue" << std::endl;
-    std::cout << "C/M/Y            - Set color to Cyan/Magenta/Yellow" << std::endl;
-    std::cout << "SPACE            - Reset to default (orange, 0% intensity)" << std::endl;
-    std::cout << "ESC              - Exit" << std::endl;
-    std::cout << "\n=== CURRENT SETTINGS ===" << std::endl;
-    std::cout << "Color intensity: " << (colorIntensity * 100) << "%" << std::endl;
-    std::cout << "Color influence: R=" << colorInfluence[0]
-        << " G=" << colorInfluence[1]
-        << " B=" << colorInfluence[2] << std::endl;
-    std::cout << "\n[0% = pure texture, 100% = pure color]" << std::endl;
-    std::cout << "==================================================" << std::endl;
-}
-
-bool checkKeyPress(GLFWwindow* window, int key) {
-    if (glfwGetKey(window, key) == GLFW_PRESS) {
-        if (!keyStates[key]) {
-            keyStates[key] = true;
-            return true;
-        }
-    }
-    else {
-        keyStates[key] = false;
-    }
-    return false;
-}
-
-bool checkKeyHold(GLFWwindow* window, int key) {
-    return glfwGetKey(window, key) == GLFW_PRESS;
-}
-
+// Process input
 void processInput(GLFWwindow* window) {
-    // ESC to exit
-    if (checkKeyPress(window, GLFW_KEY_ESCAPE)) {
-        std::cout << "Exiting program..." << std::endl;
+    static bool keys[1024] = { false };
+
+    if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
         glfwSetWindowShouldClose(window, true);
-        return;
-    }
 
     bool changed = false;
 
-    // Color intensity - UP/DOWN
-    if (checkKeyHold(window, GLFW_KEY_UP)) {
-        colorIntensity += 0.01f;
-        if (colorIntensity > 1.0f) colorIntensity = 1.0f;
+    // Adjust mix ratio
+    if (glfwGetKey(window, GLFW_KEY_LEFT) == GLFW_PRESS) {
+        mixRatio -= 0.01f;
+        if (mixRatio < 0.0f) mixRatio = 0.0f;
         changed = true;
     }
-    if (checkKeyHold(window, GLFW_KEY_DOWN)) {
-        colorIntensity -= 0.01f;
-        if (colorIntensity < 0.0f) colorIntensity = 0.0f;
-        changed = true;
-    }
-
-    // RGB components
-    if (checkKeyHold(window, GLFW_KEY_1)) {
-        colorInfluence[0] += 0.01f;
-        if (colorInfluence[0] > 1.0f) colorInfluence[0] = 1.0f;
-        changed = true;
-    }
-    if (checkKeyHold(window, GLFW_KEY_2)) {
-        colorInfluence[0] -= 0.01f;
-        if (colorInfluence[0] < 0.0f) colorInfluence[0] = 0.0f;
-        changed = true;
-    }
-    if (checkKeyHold(window, GLFW_KEY_3)) {
-        colorInfluence[1] += 0.01f;
-        if (colorInfluence[1] > 1.0f) colorInfluence[1] = 1.0f;
-        changed = true;
-    }
-    if (checkKeyHold(window, GLFW_KEY_4)) {
-        colorInfluence[1] -= 0.01f;
-        if (colorInfluence[1] < 0.0f) colorInfluence[1] = 0.0f;
-        changed = true;
-    }
-    if (checkKeyHold(window, GLFW_KEY_5)) {
-        colorInfluence[2] += 0.01f;
-        if (colorInfluence[2] > 1.0f) colorInfluence[2] = 1.0f;
-        changed = true;
-    }
-    if (checkKeyHold(window, GLFW_KEY_6)) {
-        colorInfluence[2] -= 0.01f;
-        if (colorInfluence[2] < 0.0f) colorInfluence[2] = 0.0f;
+    if (glfwGetKey(window, GLFW_KEY_RIGHT) == GLFW_PRESS) {
+        mixRatio += 0.01f;
+        if (mixRatio > 1.0f) mixRatio = 1.0f;
         changed = true;
     }
 
-    // Preset colors
-    if (checkKeyPress(window, GLFW_KEY_R)) {
-        colorInfluence[0] = 1.0f;
-        colorInfluence[1] = 0.0f;
-        colorInfluence[2] = 0.0f;
+    // Presets
+    if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS && !keys[GLFW_KEY_1]) {
+        mixRatio = 0.0f;
         changed = true;
     }
-    if (checkKeyPress(window, GLFW_KEY_G)) {
-        colorInfluence[0] = 0.0f;
-        colorInfluence[1] = 1.0f;
-        colorInfluence[2] = 0.0f;
+    if (glfwGetKey(window, GLFW_KEY_2) == GLFW_PRESS && !keys[GLFW_KEY_2]) {
+        mixRatio = 0.5f;
         changed = true;
     }
-    if (checkKeyPress(window, GLFW_KEY_B)) {
-        colorInfluence[0] = 0.0f;
-        colorInfluence[1] = 0.0f;
-        colorInfluence[2] = 1.0f;
-        changed = true;
-    }
-    if (checkKeyPress(window, GLFW_KEY_C)) {
-        colorInfluence[0] = 0.0f;
-        colorInfluence[1] = 1.0f;
-        colorInfluence[2] = 1.0f;
-        changed = true;
-    }
-    if (checkKeyPress(window, GLFW_KEY_M)) {
-        colorInfluence[0] = 1.0f;
-        colorInfluence[1] = 0.0f;
-        colorInfluence[2] = 1.0f;
-        changed = true;
-    }
-    if (checkKeyPress(window, GLFW_KEY_Y)) {
-        colorInfluence[0] = 1.0f;
-        colorInfluence[1] = 1.0f;
-        colorInfluence[2] = 0.0f;
+    if (glfwGetKey(window, GLFW_KEY_3) == GLFW_PRESS && !keys[GLFW_KEY_3]) {
+        mixRatio = 1.0f;
         changed = true;
     }
 
-    // Reset - SPACE
-    if (checkKeyPress(window, GLFW_KEY_SPACE)) {
-        colorIntensity = 0.0f;
-        colorInfluence[0] = 1.0f;
-        colorInfluence[1] = 0.5f;
-        colorInfluence[2] = 0.2f;
+    // Reset
+    if (glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS && !keys[GLFW_KEY_R]) {
+        mixRatio = 0.5f;
         changed = true;
     }
 
-    // Update display if anything changed
+    // Toggle rotation
+    if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS && !keys[GLFW_KEY_SPACE]) {
+        autoRotate = !autoRotate;
+        std::cout << "Auto-rotation: " << (autoRotate ? "ON" : "OFF") << std::endl;
+    }
+
+    // Update uniform if changed
     if (changed) {
-        updateColorDisplay();
+        glUseProgram(shaderProgram);
+        glUniform1f(mixRatioLocation, mixRatio);
+        updateDisplay();
+    }
+
+    // Update key states
+    for (int i = 0; i < 1024; i++) {
+        keys[i] = (glfwGetKey(window, i) == GLFW_PRESS);
     }
 }
 
@@ -540,12 +460,13 @@ int main() {
         return -1;
     }
 
+    // Configure GLFW
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
     // Create window
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Textured Cube with Image Texture", NULL, NULL);
+    GLFWwindow* window = glfwCreateWindow(800, 600, "Mixed Textures Cube", NULL, NULL);
     if (!window) {
         std::cerr << "Failed to create GLFW window" << std::endl;
         glfwTerminate();
@@ -561,37 +482,35 @@ int main() {
         return -1;
     }
 
-    std::cout << "OpenGL version: " << glGetString(GL_VERSION) << std::endl;
-
+    // Initialize OpenGL
     init();
-    updateColorDisplay();
+    updateDisplay();
 
-    // Enable sticky keys
-    glfwSetInputMode(window, GLFW_STICKY_KEYS, GLFW_TRUE);
+    // Instructions
+    std::cout << "\nINSTRUCTIONS:" << std::endl;
+    std::cout << "1. Place your texture images in the same folder as the executable" << std::endl;
+    std::cout << "2. Name them: texture1.jpg, texture2.jpg (or .png)" << std::endl;
+    std::cout << "3. Use LEFT/RIGHT arrows to mix the textures" << std::endl;
+    std::cout << "4. Current textures: Red (TEX1) and Green (TEX2) checkered patterns" << std::endl;
+    std::cout << "5. Rotation speed: 10 degrees per second (very slow)" << std::endl;
 
-    // Time management for FPS-independent rotation
+    // For delta time calculation
     double lastTime = glfwGetTime();
-    double currentTime = 0.0;
-    double deltaTime = 0.0;
-
-    std::cout << "\nInstructions:" << std::endl;
-    std::cout << "1. Place a texture image (PNG/JPG) in the program folder" << std::endl;
-    std::cout << "2. Supported names: texture.png, texture.jpg, image.png, image.jpg" << std::endl;
-    std::cout << "3. Click on the window to give it focus" << std::endl;
-    std::cout << "4. Use controls to adjust color influence" << std::endl;
+    double currentTime;
+    float deltaTime;
 
     // Main loop
     while (!glfwWindowShouldClose(window)) {
-        // Calculate delta time
+        // Calculate delta time for smooth rotation
         currentTime = glfwGetTime();
-        deltaTime = currentTime - lastTime;
+        deltaTime = (float)(currentTime - lastTime);
         lastTime = currentTime;
 
         // Cap delta time to prevent large jumps
-        if (deltaTime > 0.1) deltaTime = 0.1;
+        if (deltaTime > 0.1f) deltaTime = 0.1f;
 
         processInput(window);
-        render((float)deltaTime);
+        render(deltaTime);
 
         glfwSwapBuffers(window);
         glfwPollEvents();
@@ -601,10 +520,10 @@ int main() {
     glDeleteVertexArrays(1, &VAO);
     glDeleteBuffers(1, &VBO);
     glDeleteBuffers(1, &EBO);
-    glDeleteTextures(1, &texture);
+    glDeleteTextures(1, &texture1);
+    glDeleteTextures(1, &texture2);
     glDeleteProgram(shaderProgram);
 
     glfwTerminate();
-    std::cout << "\nProgram terminated. Goodbye!" << std::endl;
     return 0;
 }
